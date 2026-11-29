@@ -122,8 +122,51 @@
     } catch (_) { }
     try {
       const pk = JSON.parse(localStorage.getItem(LS_PICKER) || 'null');
-      if (pk && pk.name) state.picker = pk;
-    } catch (_) { }
+      if (pk && pk.id && pk.name && pk.verified === true) {
+        state.picker = pk;
+      } else {
+        state.picker = null;
+        localStorage.removeItem(LS_PICKER);
+      }
+    } catch (_) {
+      state.picker = null;
+    }
+  }
+
+  function isPickerVerified() {
+    return Boolean(state.picker && state.picker.id && state.picker.name && state.picker.verified === true);
+  }
+
+  function syncAuthGate() {
+    const unlocked = isPickerVerified();
+    const gate = $('authGate');
+    const shell = $('appShell');
+    if (gate) gate.classList.toggle('hidden', unlocked);
+    if (shell) shell.classList.toggle('hidden', !unlocked);
+  }
+
+  function setGateError(msg) {
+    const el = $('gateError');
+    if (!el) return;
+    if (!msg) {
+      el.textContent = '';
+      el.classList.add('hidden');
+    } else {
+      el.textContent = msg;
+      el.classList.remove('hidden');
+    }
+  }
+
+  function lockInterface() {
+    state.picker = null;
+    try { localStorage.removeItem(LS_PICKER); } catch (_) { }
+    stopScanner();
+    if ($('gatePin')) $('gatePin').value = '';
+    setGateError('');
+    syncAuthGate();
+    updateStatsBar();
+    if ($('gateUsername')) $('gateUsername').focus();
+    toast('Interface locked');
   }
 
   function saveLocks() {
@@ -187,10 +230,14 @@
 
     const online = typeof navigator === 'undefined' || navigator.onLine !== false;
     $('netDot').style.background = online ? '#16a34a' : '#dc2626';
-    $('pinLockBtn').textContent = state.picker ? `👤 ${state.picker.name}` : '🔒';
+    $('pinLockBtn').textContent = isPickerVerified() ? `🔓 ${state.picker.name} · Lock` : '🔒 Locked';
   }
 
   async function refreshEndpointsAndCatalog() {
+    if (!isPickerVerified()) {
+      syncAuthGate();
+      return;
+    }
     $('statHealth').textContent = 'Syncing DB...';
     $('statHealth').className = 'stat-pill';
 
@@ -340,6 +387,7 @@
   }
 
   async function addQtyToDuplicate(newBatchMode) {
+    if (!isPickerVerified()) { syncAuthGate(); return; }
     const existing = state.matchedDup;
     if (!existing) return;
     const addQty = Math.max(1, Math.round(Number($('inQty').value) || 1));
@@ -731,6 +779,7 @@
   }
 
   async function saveAndNext() {
+    if (!isPickerVerified()) { syncAuthGate(); return; }
     const initialInput = collectFormInput();
     if (!initialInput.name) {
       toast('Enter product name', 'err');
@@ -935,6 +984,7 @@
   }
 
   async function uploadBulkBatch() {
+    if (!isPickerVerified()) { syncAuthGate(); return; }
     const rows = parseBulkLines($('bulkInput').value);
     if (rows.length === 0) {
       toast('No valid lines to upload', 'err');
@@ -1341,37 +1391,56 @@
         targetCatalogGoal: Number($('cfgGoal').value) || 5000,
       });
       $('settingsModal').classList.add('hidden');
-      refreshEndpointsAndCatalog();
+      if (isPickerVerified()) refreshEndpointsAndCatalog();
+      else toast('Endpoint settings saved');
     });
 
-    $('pinLockBtn').addEventListener('click', () => $('pinModal').classList.remove('hidden'));
-    $('closePinBtn').addEventListener('click', () => $('pinModal').classList.add('hidden'));
-    $('verifyPinBtn').addEventListener('click', async () => {
-      const name = $('pinName').value.trim();
-      const pin = $('pinCode').value.trim();
+    $('gateSettingsBtn').addEventListener('click', openSettings);
+    $('pinLockBtn').addEventListener('click', lockInterface);
+
+    $('authGateForm').addEventListener('submit', async e => {
+      e.preventDefault();
+      setGateError('');
+      const name = $('gateUsername').value.trim();
+      const pin = $('gatePin').value.trim();
       if (!name || !/^\d{4}$/.test(pin)) {
-        toast('Enter picker name & 4-digit PIN', 'err');
+        setGateError('Enter picker username and 4-digit PIN.');
         return;
       }
+
+      const btn = $('gateSubmitBtn');
+      btn.disabled = true;
+      btn.textContent = 'Verifying...';
       try {
         const res = await window.RAPID_API.verifyPicker(name, pin);
         if (res && res.success && res.picker) {
-          state.picker = res.picker;
-          localStorage.setItem(LS_PICKER, JSON.stringify(res.picker));
-          $('pinModal').classList.add('hidden');
+          state.picker = {
+            id: res.picker.id,
+            name: res.picker.name || name,
+            role: res.picker.role || 'picker',
+            verified: true,
+            verifiedAt: new Date().toISOString(),
+          };
+          localStorage.setItem(LS_PICKER, JSON.stringify(state.picker));
+          $('gatePin').value = '';
+          syncAuthGate();
           updateStatsBar();
-          toast(`Verified: ${res.picker.name}`, 'ok');
+          toast(`Welcome, ${state.picker.name}`, 'ok');
+          refreshEndpointsAndCatalog();
         } else {
-          toast(res?.error || 'Invalid PIN', 'err');
+          setGateError((res && res.error) || 'Invalid username or PIN. Access denied.');
         }
-      } catch (e) {
-        toast('PIN check failed: ' + e.message, 'err');
+      } catch (err) {
+        setGateError('Verification failed: ' + (err.message || 'Network error'));
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Verify & Unlock →';
       }
     });
 
     window.addEventListener('online', () => {
       updateStatsBar();
-      if (state.queue.length > 0) flushQueue();
+      if (isPickerVerified() && state.queue.length > 0) flushQueue();
     });
     window.addEventListener('offline', updateStatsBar);
   }
@@ -1379,6 +1448,7 @@
   // ── Init ──
   document.addEventListener('DOMContentLoaded', () => {
     loadLocalState();
+    syncAuthGate();
     syncLocPreview();
     renderLocks();
     renderDatalists();
@@ -1388,6 +1458,10 @@
     renderRecentUI();
     updateStatsBar();
     wireEvents();
-    refreshEndpointsAndCatalog();
+    if (isPickerVerified()) {
+      refreshEndpointsAndCatalog();
+    } else if ($('gateUsername')) {
+      $('gateUsername').focus();
+    }
   });
 })();

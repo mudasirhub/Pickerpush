@@ -12,6 +12,33 @@
 </head>
 <body>
 
+  <!-- Full-Screen Picker Verification Gate (blocks interface until verified) -->
+  <div class="auth-gate" id="authGate">
+    <div class="auth-card">
+      <div class="auth-logo">🔒</div>
+      <h2 class="auth-title">Rapid Catalog Locked</h2>
+      <p class="auth-sub">Enter your Picker username and 4-digit PIN to unlock the catalog push interface.</p>
+      <form id="authGateForm" autocomplete="on">
+        <div class="field">
+          <div class="lbl" style="margin-bottom:4px;">Picker Username</div>
+          <input class="inp" id="gateUsername" placeholder="e.g. Prince" autocomplete="username" required />
+        </div>
+        <div class="field">
+          <div class="lbl" style="margin-bottom:4px;">4-Digit PIN / Pass</div>
+          <input class="inp" id="gatePin" type="password" inputmode="numeric" maxlength="4" placeholder="••••" autocomplete="current-password" required />
+        </div>
+        <div class="auth-error hidden" id="gateError"></div>
+        <button type="submit" class="btn-save auth-submit-btn" id="gateSubmitBtn">Verify &amp; Unlock →</button>
+      </form>
+      <div class="auth-footer">
+        <button type="button" class="mini-btn" id="gateSettingsBtn">⚙️ Endpoint Settings</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main App Shell (hidden until picker is verified) -->
+  <div id="appShell" class="hidden">
+
   <!-- Top Sticky Header -->
   <header class="topbar">
     <div class="topbar-row">
@@ -21,7 +48,7 @@
       </div>
       <div class="topbar-actions">
         <button type="button" class="icon-btn" id="refreshBtn" title="Refresh DB Count">↻</button>
-        <button type="button" class="icon-btn" id="pinLockBtn" title="Picker PIN Lock">🔒</button>
+        <button type="button" class="pin-btn locked" id="pinLockBtn" title="Lock Interface / Switch Picker">🔒 Lock</button>
         <button type="button" class="icon-btn" id="settingsBtn" title="Endpoint Settings">⚙️</button>
       </div>
     </div>
@@ -291,6 +318,8 @@
     </div>
   </div>
 
+  </div><!-- /#appShell -->
+
   <!-- Camera Scanner Modal -->
   <div class="modal-backdrop hidden" id="scannerModal">
     <div class="modal-box">
@@ -335,30 +364,6 @@
       <div class="row-flex" style="justify-content:space-between;margin-top:12px;">
         <button type="button" class="mini-btn" id="resetCfgBtn">Reset Defaults</button>
         <button type="button" class="btn-save" id="saveCfgBtn" style="flex:0 0 auto;padding:0 18px;height:40px;font-size:14px;">Save &amp; Test</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Optional Picker PIN Gate Modal -->
-  <div class="modal-backdrop hidden" id="pinModal">
-    <div class="modal-box">
-      <div class="card-head">
-        <span class="lbl">Verify Staff Picker PIN</span>
-        <button type="button" class="mini-btn" id="closePinBtn">Close ✕</button>
-      </div>
-      <p style="font-size:12px;color:var(--t2);margin:0 0 10px;">
-        Verifies directly against Supabase <code>fn_verify_picker</code> RPC so you can tag who added items.
-      </p>
-      <div class="field">
-        <div class="lbl" style="margin-bottom:4px;">Picker Name</div>
-        <input class="inp" id="pinName" placeholder="e.g. Prince" autocomplete="off" />
-      </div>
-      <div class="field">
-        <div class="lbl" style="margin-bottom:4px;">4-Digit PIN</div>
-        <input class="inp" id="pinCode" type="password" inputmode="numeric" maxlength="4" placeholder="••••" />
-      </div>
-      <div class="row-flex" style="justify-content:flex-end;margin-top:10px;">
-        <button type="button" class="btn-save" id="verifyPinBtn" style="flex:0 0 auto;padding:0 18px;height:40px;font-size:14px;">Verify PIN</button>
       </div>
     </div>
   </div>
