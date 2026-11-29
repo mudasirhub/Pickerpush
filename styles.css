@@ -105,14 +105,6 @@ input, select, textarea {
   margin-top: 12px;
 }
 
-.auth-footer {
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid var(--bd);
-  display: flex;
-  justify-content: center;
-}
-
 /* ── Top Header ── */
 .topbar {
   position: sticky;

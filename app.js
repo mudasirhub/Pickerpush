@@ -141,8 +141,17 @@
     const unlocked = isPickerVerified();
     const gate = $('authGate');
     const shell = $('appShell');
+    const settingsBtn = $('settingsBtn');
+    const settingsModal = $('settingsModal');
     if (gate) gate.classList.toggle('hidden', unlocked);
     if (shell) shell.classList.toggle('hidden', !unlocked);
+    if (settingsBtn) settingsBtn.classList.toggle('hidden', !unlocked);
+    if (!unlocked && settingsModal) {
+      settingsModal.classList.add('hidden');
+      ['cfgSupabaseUrl', 'cfgAnonKey', 'cfgWorkerUrl', 'cfgGoal'].forEach(id => {
+        if ($(id)) $(id).value = '';
+      });
+    }
   }
 
   function setGateError(msg) {
@@ -1190,6 +1199,10 @@
   }
 
   function openSettings() {
+    if (!isPickerVerified()) {
+      syncAuthGate();
+      return;
+    }
     const cfg = window.RAPID_CONFIG.load();
     $('cfgSupabaseUrl').value = cfg.supabaseUrl;
     $('cfgAnonKey').value = cfg.supabaseAnonKey;
@@ -1379,11 +1392,13 @@
     $('settingsBtn').addEventListener('click', openSettings);
     $('closeSettingsBtn').addEventListener('click', () => $('settingsModal').classList.add('hidden'));
     $('resetCfgBtn').addEventListener('click', () => {
+      if (!isPickerVerified()) { syncAuthGate(); return; }
       window.RAPID_CONFIG.reset();
       openSettings();
       toast('Reset to default endpoints');
     });
     $('saveCfgBtn').addEventListener('click', () => {
+      if (!isPickerVerified()) { syncAuthGate(); return; }
       window.RAPID_CONFIG.save({
         supabaseUrl: $('cfgSupabaseUrl').value,
         supabaseAnonKey: $('cfgAnonKey').value,
@@ -1391,11 +1406,9 @@
         targetCatalogGoal: Number($('cfgGoal').value) || 5000,
       });
       $('settingsModal').classList.add('hidden');
-      if (isPickerVerified()) refreshEndpointsAndCatalog();
-      else toast('Endpoint settings saved');
+      refreshEndpointsAndCatalog();
     });
 
-    $('gateSettingsBtn').addEventListener('click', openSettings);
     $('pinLockBtn').addEventListener('click', lockInterface);
 
     $('authGateForm').addEventListener('submit', async e => {
