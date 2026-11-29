@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Rapid Catalog Entry — Standalone Supabase Station</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js" defer></script>
+  <script src="./config.js" defer></script>
+  <script src="./api.js" defer></script>
+  <script src="./app.js" defer></script>
+</head>
+<body>
+
+  <!-- Top Sticky Header -->
+  <header class="topbar">
+    <div class="topbar-row">
+      <div class="brand-title">
+        <span class="brand-dot" id="netDot"></span>
+        <h1>Rapid Catalog</h1>
+      </div>
+      <div class="topbar-actions">
+        <button type="button" class="icon-btn" id="refreshBtn" title="Refresh DB Count">↻</button>
+        <button type="button" class="icon-btn" id="pinLockBtn" title="Picker PIN Lock">🔒</button>
+        <button type="button" class="icon-btn" id="settingsBtn" title="Endpoint Settings">⚙️</button>
+      </div>
+    </div>
+
+    <div class="stats-strip">
+      <span class="stat-pill ok" id="statDb">DB: loading...</span>
+      <span class="stat-pill or" id="statSession">Session: +0</span>
+      <span class="stat-pill warn hidden" id="statQueue" title="Tap to sync queued items">Queue: 0</span>
+      <span class="stat-pill" id="statHealth">Checking API...</span>
+    </div>
+    <div class="progress-track">
+      <div class="progress-fill" id="goalProgress"></div>
+    </div>
+  </header>
+
+  <!-- Navigation Tabs -->
+  <nav class="tabs" role="tablist">
+    <button type="button" class="tab-btn active" data-tab="walk">Rack Walk</button>
+    <button type="button" class="tab-btn" data-tab="bulk">Bulk Paste</button>
+    <button type="button" class="tab-btn" data-tab="recent">Recent &amp; Search</button>
+  </nav>
+
+  <!-- Main Content -->
+  <main class="container">
+
+    <!-- TAB 1: RACK WALK -->
+    <section id="tab-walk">
+
+      <!-- 1. Rack Location Card -->
+      <div class="card">
+        <div class="card-head">
+          <span class="lbl">1. Rack &amp; Bin Location</span>
+          <button type="button" class="pin-btn locked" id="lockLocBtn" data-lock="location">📌 Locked</button>
+        </div>
+
+        <div class="storage-row">
+          <button type="button" class="seg-btn active" id="stShopBtn">SHOP</button>
+          <button type="button" class="seg-btn" id="stWhBtn">WAREHOUSE</button>
+        </div>
+
+        <div class="rack-grid">
+          <div class="stepper-box">
+            <div class="stepper-lbl">RACK</div>
+            <div class="stepper-ctrl">
+              <button type="button" class="step-btn" data-adj="rack:-1">−</button>
+              <input class="step-val" id="locRack" type="number" min="1" max="200" value="1" inputmode="numeric" />
+              <button type="button" class="step-btn" data-adj="rack:1">+</button>
+            </div>
+          </div>
+          <div class="stepper-box">
+            <div class="stepper-lbl">LEVEL</div>
+            <div class="stepper-ctrl">
+              <button type="button" class="step-btn" data-adj="level:-1">−</button>
+              <input class="step-val" id="locLevel" type="number" min="1" max="50" value="1" inputmode="numeric" />
+              <button type="button" class="step-btn" data-adj="level:1">+</button>
+            </div>
+          </div>
+          <div class="stepper-box">
+            <div class="stepper-lbl">BIN</div>
+            <div class="stepper-ctrl">
+              <button type="button" class="step-btn" data-adj="bin:-1">−</button>
+              <input class="step-val" id="locBin" type="number" min="1" max="200" value="1" inputmode="numeric" />
+              <button type="button" class="step-btn" data-adj="bin:1">+</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="loc-quick-row">
+          <span class="loc-badge" id="locPreview">R1L1B1</span>
+          <div class="row-flex">
+            <button type="button" class="mini-btn or" id="nextBinBtn">+1 Bin</button>
+            <button type="button" class="mini-btn" id="nextLevelBtn">+1 Level</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. Barcode / Scan Card -->
+      <div class="card">
+        <div class="card-head">
+          <span class="lbl">2. Barcode / SKU (Scan or Auto)</span>
+          <span class="lbl" id="editBadge" style="color:var(--or)"></span>
+        </div>
+        <div class="row-flex">
+          <input class="inp" id="inBarcode" placeholder="Scan barcode or leave blank to auto-gen" autocomplete="off" />
+          <button type="button" class="action-chip-btn primary" id="scanCamBtn">📷 Scan</button>
+          <button type="button" class="action-chip-btn" id="autoBcBtn">Auto</button>
+        </div>
+      </div>
+
+      <!-- Smart Duplicate Detector Card -->
+      <div class="dup-card hidden" id="dupCard">
+        <div class="dup-card-title" id="dupTitle">Already in Supabase!</div>
+        <div class="dup-card-meta" id="dupMeta"></div>
+        <div class="dup-actions">
+          <button type="button" class="mini-btn or" id="dupAddQtyBtn">+ Add Qty &amp; Location</button>
+          <button type="button" class="mini-btn" id="dupNewBatchBtn">+ Add New MRP Batch</button>
+          <button type="button" class="mini-btn" id="dupEditBtn">Load Full Edit</button>
+          <button type="button" class="mini-btn" id="dupDismissBtn">Ignore</button>
+        </div>
+      </div>
+
+      <!-- 3. Product Name & Quick Chips -->
+      <div class="card">
+        <div class="card-head">
+          <span class="lbl">3. Product Name</span>
+          <div class="row-flex">
+            <button type="button" class="pin-btn" id="toggleChipsBtn">⚡ Quick Chips</button>
+            <button type="button" class="pin-btn" id="cloneLastBtn">⎘ Clone Last</button>
+          </div>
+        </div>
+
+        <!-- Quick Name Builder Chips -->
+        <div id="quickChipsWrap" style="margin-bottom:10px;">
+          <div class="lbl" style="margin-bottom:4px;">Part Type</div>
+          <div class="chips-scroll" id="partChips"></div>
+          <div class="lbl" style="margin:6px 0 4px;">Vehicle</div>
+          <div class="chips-scroll" id="vehChips"></div>
+        </div>
+
+        <div class="field">
+          <input class="inp" id="inName" placeholder="e.g. Clutch Cable Bajaj Pulsar 150" autocomplete="off" />
+        </div>
+
+        <!-- Brand & Category with Sticky Locks -->
+        <div class="field">
+          <div class="card-head" style="margin-bottom:4px;">
+            <span class="lbl">Brand</span>
+            <button type="button" class="pin-btn locked" id="lockBrandBtn" data-lock="brand">📌 Locked</button>
+          </div>
+          <div class="chips-scroll" id="brandQuickChips" style="margin-bottom:6px;"></div>
+          <input class="inp" id="inBrand" list="brandDatalist" placeholder="Type or tap brand (e.g. Bajaj, Hero, OEM)" autocomplete="off" />
+          <datalist id="brandDatalist"></datalist>
+        </div>
+
+        <div class="field">
+          <div class="card-head" style="margin-bottom:4px;">
+            <span class="lbl">Category</span>
+            <button type="button" class="pin-btn locked" id="lockCatBtn" data-lock="category">📌 Locked</button>
+          </div>
+          <input class="inp" id="inCat" list="catDatalist" placeholder="e.g. Cable, Brake Pad, Oil Filter" autocomplete="off" />
+          <datalist id="catDatalist"></datalist>
+        </div>
+      </div>
+
+      <!-- 4. Pricing & Stock -->
+      <div class="card">
+        <div class="card-head">
+          <span class="lbl">4. Price &amp; Stock</span>
+          <button type="button" class="pin-btn locked" id="lockThreshBtn" data-lock="threshold">📌 Lock Alert</button>
+        </div>
+        <div class="num-grid">
+          <div>
+            <div class="lbl" style="margin-bottom:4px;">MRP (₹)</div>
+            <input class="inp" id="inMrp" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0" />
+          </div>
+          <div>
+            <div class="lbl" style="margin-bottom:4px;">SP (₹)</div>
+            <input class="inp" id="inSp" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0" />
+          </div>
+          <div>
+            <div class="lbl" style="margin-bottom:4px;">Qty</div>
+            <input class="inp" id="inQty" type="number" min="0" step="1" inputmode="numeric" placeholder="1" />
+          </div>
+          <div>
+            <div class="lbl" style="margin-bottom:4px;">Alert ≤</div>
+            <input class="inp" id="inThresh" type="number" min="0" step="1" inputmode="numeric" value="5" />
+          </div>
+        </div>
+      </div>
+
+      <!-- 5. Optional Fitment & Compatibility (Collapsible) -->
+      <div class="card">
+        <div class="card-head" style="margin-bottom:0;">
+          <span class="lbl">5. Optional: Fitment &amp; Compatibility</span>
+          <button type="button" class="pin-btn" id="toggleExtraBtn">Show ▾</button>
+        </div>
+        <div id="extraFieldsWrap" class="hidden" style="margin-top:10px;">
+          <div class="field">
+            <div class="lbl" style="margin-bottom:4px;">Fitment Group (Intact)</div>
+            <input class="inp" id="inFitment" placeholder="Optional e.g. FG21" autocomplete="off" />
+          </div>
+          <div class="field">
+            <div class="lbl" style="margin-bottom:4px;">Vehicle Compatibility (comma separated)</div>
+            <input class="inp" id="inCompat" placeholder="e.g. Bajaj Pulsar 150, Bajaj Pulsar 180" autocomplete="off" />
+          </div>
+        </div>
+      </div>
+
+    </section>
+
+    <!-- TAB 2: BULK PASTE -->
+    <section id="tab-bulk" class="hidden">
+      <div class="card">
+        <div class="card-head">
+          <span class="lbl">Bulk Paste / Quick Batch Upload</span>
+          <button type="button" class="mini-btn" id="bulkSampleBtn">Load Example</button>
+        </div>
+        <p style="font-size:12px;color:var(--t2);margin:0 0 8px;">
+          Paste lines from Notes, WhatsApp, or Excel (Tab, Comma, or <code>|</code> separated):<br/>
+          <code>Name | MRP | Qty | Location | Brand | Category | Barcode | SP</code><br/>
+          Blank <strong>Location / Brand / Category</strong> will auto-use your current Rack Walk values! Blank <strong>Barcode</strong> auto-generates.
+        </p>
+        <textarea class="bulk-textarea" id="bulkInput" placeholder="Clutch Cable Pulsar 150 | 145 | 10 | R1L1B1 | Bajaj | Cable&#10;Front Brake Pad Activa 6G | 220 | 15 | R1L1B2 | Honda | Brake Pad"></textarea>
+
+        <div class="row-flex" style="margin-top:10px;justify-content:space-between;">
+          <span class="lbl" id="bulkPreviewCount">0 valid rows detected</span>
+          <button type="button" class="btn-save" id="bulkUploadBtn" style="flex:0 0 auto;padding:0 18px;height:42px;font-size:14px;">Upload Batch to Supabase</button>
+        </div>
+      </div>
+
+      <div class="card" id="bulkPreviewCard">
+        <div class="card-head">
+          <span class="lbl">Preview (First 20 rows)</span>
+        </div>
+        <div id="bulkPreviewList" style="font-size:12px;color:var(--t2);">Paste lines above to preview before uploading.</div>
+      </div>
+    </section>
+
+    <!-- TAB 3: RECENT & SEARCH -->
+    <section id="tab-recent" class="hidden">
+      <div class="card" id="queueCard">
+        <div class="card-head">
+          <span class="lbl">Offline Sync Queue</span>
+          <button type="button" class="mini-btn or" id="flushQueueBtn">Sync Now</button>
+        </div>
+        <div id="queueList" style="font-size:12px;color:var(--t2);">No pending items.</div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span class="lbl">Search Live Catalog (Check Before Adding)</span>
+        </div>
+        <input class="inp" id="searchDbInput" placeholder="Search name, barcode, SKU, or rack (e.g. R1L1B1)..." autocomplete="off" />
+        <div id="searchDbResults" style="margin-top:8px;"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span class="lbl">Recently Added This Session</span>
+        </div>
+        <div id="recentList" style="font-size:12px;color:var(--t2);">Nothing saved yet in this session.</div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Sticky Bottom Action Bar (Rack Walk) -->
+  <div class="bottom-bar" id="bottomBar">
+    <div class="bottom-bar-inner">
+      <button type="button" class="btn-clear" id="clearBtn">Clear</button>
+      <button type="button" class="btn-save" id="saveNextBtn">Save &amp; Next →</button>
+    </div>
+  </div>
+
+  <!-- Camera Scanner Modal -->
+  <div class="modal-backdrop hidden" id="scannerModal">
+    <div class="modal-box">
+      <div class="card-head">
+        <span class="lbl">Scan Product Barcode</span>
+        <button type="button" class="mini-btn" id="closeScannerBtn">Close ✕</button>
+      </div>
+      <div class="scanner-video-wrap">
+        <video id="scannerVideo" playsinline muted></video>
+        <div class="scanner-reticle"></div>
+      </div>
+      <div class="row-flex" style="justify-content:space-between;">
+        <span style="font-size:12px;color:var(--t2);" id="scannerStatus">Point camera at barcode...</span>
+        <button type="button" class="mini-btn" id="torchBtn">🔦 Flash</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop hidden" id="settingsModal">
+    <div class="modal-box">
+      <div class="card-head">
+        <span class="lbl">Supabase &amp; Cloudflare Endpoints</span>
+        <button type="button" class="mini-btn" id="closeSettingsBtn">Close ✕</button>
+      </div>
+      <div class="field">
+        <div class="lbl" style="margin-bottom:4px;">Supabase Project URL</div>
+        <input class="inp" id="cfgSupabaseUrl" />
+      </div>
+      <div class="field">
+        <div class="lbl" style="margin-bottom:4px;">Supabase Anon Key</div>
+        <input class="inp" id="cfgAnonKey" />
+      </div>
+      <div class="field">
+        <div class="lbl" style="margin-bottom:4px;">Cloudflare Worker URL</div>
+        <input class="inp" id="cfgWorkerUrl" />
+      </div>
+      <div class="field">
+        <div class="lbl" style="margin-bottom:4px;">Target Catalog Goal</div>
+        <input class="inp" id="cfgGoal" type="number" min="1" />
+      </div>
+      <div class="row-flex" style="justify-content:space-between;margin-top:12px;">
+        <button type="button" class="mini-btn" id="resetCfgBtn">Reset Defaults</button>
+        <button type="button" class="btn-save" id="saveCfgBtn" style="flex:0 0 auto;padding:0 18px;height:40px;font-size:14px;">Save &amp; Test</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Optional Picker PIN Gate Modal -->
+  <div class="modal-backdrop hidden" id="pinModal">
+    <div class="modal-box">
+      <div class="card-head">
+        <span class="lbl">Verify Staff Picker PIN</span>
+        <button type="button" class="mini-btn" id="closePinBtn">Close ✕</button>
+      </div>
+      <p style="font-size:12px;color:var(--t2);margin:0 0 10px;">
+        Verifies directly against Supabase <code>fn_verify_picker</code> RPC so you can tag who added items.
+      </p>
+      <div class="field">
+        <div class="lbl" style="margin-bottom:4px;">Picker Name</div>
+        <input class="inp" id="pinName" placeholder="e.g. Prince" autocomplete="off" />
+      </div>
+      <div class="field">
+        <div class="lbl" style="margin-bottom:4px;">4-Digit PIN</div>
+        <input class="inp" id="pinCode" type="password" inputmode="numeric" maxlength="4" placeholder="••••" />
+      </div>
+      <div class="row-flex" style="justify-content:flex-end;margin-top:10px;">
+        <button type="button" class="btn-save" id="verifyPinBtn" style="flex:0 0 auto;padding:0 18px;height:40px;font-size:14px;">Verify PIN</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toastEl"></div>
+
+</body>
+</html>
