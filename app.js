@@ -63,6 +63,8 @@
     { label: 'Classic 350', brand: 'Royal Enfield', full: 'Royal Enfield Classic 350' },
   ];
 
+  const MAX_IMAGES = 4;
+
   const state = {
     storageType: 'SHOP',
     locks: { location: true, brand: true, category: true, threshold: true },
@@ -79,6 +81,8 @@
     matchedDup: null,
     selectedPart: '',
     selectedVeh: null,
+    images: [],
+    draftFolderId: '',
     scannerStream: null,
     scannerActive: false,
     torchOn: false,
@@ -429,6 +433,230 @@
     }
   }
 
+  // ── Product Images (Max 4) ──
+  function normalizeExistingImages(p) {
+    if (!p) return [];
+    const raw = Array.isArray(p.images) && p.images.length > 0
+      ? p.images
+      : (p.image ? [{ id: 'img_primary', url: p.image, mime: 'image/webp' }] : []);
+    return raw.slice(0, MAX_IMAGES).map((img, idx) => {
+      if (typeof img === 'string') {
+        const clean = img.trim();
+        return clean && !clean.startsWith('blob:') ? {
+          localId: window.RAPID_API.genUuid(),
+          id: `img_${idx}`,
+          url: clean,
+          status: clean.startsWith('data:') ? 'offline' : 'ready',
+          uploadedThisDraft: false,
+        } : null;
+      }
+      if (img && typeof img === 'object') {
+        const cleanUrl = String(img.url || img.dataUrl || '').trim();
+        if (!cleanUrl || cleanUrl.startsWith('blob:')) return null;
+        return {
+          ...img,
+          localId: window.RAPID_API.genUuid(),
+          id: img.id || `img_${idx}`,
+          url: cleanUrl,
+          status: cleanUrl.startsWith('data:') ? 'offline' : 'ready',
+          uploadedThisDraft: false,
+        };
+      }
+      return null;
+    }).filter(Boolean);
+  }
+
+  function renderImagesUI() {
+    const count = state.images.length;
+    const badge = $('imgCountBadge');
+    const camBtn = $('addImgCamBtn');
+    const galBtn = $('addImgGalleryBtn');
+    const grid = $('imgGrid');
+
+    if (badge) {
+      badge.textContent = `${count} / ${MAX_IMAGES}`;
+      badge.className = 'stat-pill' + (count >= MAX_IMAGES ? ' ok' : (count > 0 ? ' or' : ''));
+    }
+    const atLimit = count >= MAX_IMAGES;
+    if (camBtn) camBtn.disabled = atLimit;
+    if (galBtn) galBtn.disabled = atLimit;
+
+    if (!grid) return;
+    if (count === 0) {
+      grid.classList.add('hidden');
+      grid.innerHTML = '';
+      return;
+    }
+
+    grid.classList.remove('hidden');
+    grid.innerHTML = state.images.map((img, idx) => {
+      const src = img.previewUrl || img.url || img.dataUrl || '';
+      let statusClass = '';
+      let statusText = 'Ready';
+      if (img.status === 'uploading') {
+        statusText = 'Uploading...';
+      } else if (img.status === 'ready') {
+        statusClass = ' ok';
+        statusText = img.sizeBytes ? `✓ ${Math.max(1, Math.round(img.sizeBytes / 1024))} KB` : '✓ Saved';
+      } else if (img.status === 'offline') {
+        statusClass = ' warn';
+        statusText = 'Pending Sync';
+      } else if (img.status === 'error') {
+        statusClass = ' err';
+        statusText = 'Failed';
+      }
+      return `
+        <div class="img-tile">
+          ${src ? `<img src="${escapeHtml(src)}" alt="Product ${idx + 1}" />` : ''}
+          ${idx === 0 ? '<span class="img-badge-main">MAIN</span>' : ''}
+          <button type="button" class="img-remove-btn" data-img-remove="${escapeHtml(img.localId)}" title="Remove image">✕</button>
+          <span class="img-badge-status${statusClass}">${escapeHtml(statusText)}</span>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function getDraftProductId() {
+    const bc = $('inBarcode').value.trim();
+    if (bc) return bc;
+    if (state.editProduct && state.editProduct.id) return String(state.editProduct.id);
+    if (!state.draftFolderId) state.draftFolderId = `draft_${Date.now().toString(36)}`;
+    return state.draftFolderId;
+  }
+
+  function handleImageFilesSelected(fileList) {
+    const files = Array.from(fileList || []).filter(f => f && f.size > 0);
+    if (files.length === 0) return;
+
+    const remaining = MAX_IMAGES - state.images.length;
+    if (remaining <= 0) {
+      toast(`Maximum ${MAX_IMAGES} images allowed`, 'warn');
+      return;
+    }
+
+    const toAdd = files.slice(0, remaining);
+    if (files.length > remaining) {
+      toast(`Max ${MAX_IMAGES} images — added first ${remaining}`, 'warn');
+    }
+
+    const prodId = getDraftProductId();
+    toAdd.forEach((file) => {
+      const slotIndex = state.images.length;
+      const localId = window.RAPID_API.genUuid();
+      const entry = {
+        localId,
+        id: `img_${localId}`,
+        url: '',
+        previewUrl: '',
+        status: 'uploading',
+        uploadedThisDraft: false,
+        promise: null,
+      };
+      state.images.push(entry);
+
+      const job = (async () => {
+        try {
+          const opt = await window.RAPID_API.optimizeImageFile(file);
+          entry.previewUrl = opt.dataUrl;
+          entry.width = opt.width;
+          entry.height = opt.height;
+          entry.sizeBytes = opt.sizeBytes;
+          entry.mime = opt.mime;
+          entry.checksum = opt.checksum;
+          renderImagesUI();
+
+          const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+          if (!isOnline) {
+            entry.url = opt.dataUrl;
+            entry.dataUrl = opt.dataUrl;
+            entry.status = 'offline';
+            renderImagesUI();
+            return;
+          }
+
+          try {
+            const uploaded = await window.RAPID_API.uploadImageToWorker(opt.blob, prodId, {
+              ...opt,
+              imageCount: Math.min(MAX_IMAGES - 1, slotIndex),
+            });
+            Object.assign(entry, uploaded);
+            delete entry.dataUrl;
+            entry.status = 'ready';
+            entry.uploadedThisDraft = true;
+          } catch (uploadErr) {
+            if (window.RAPID_API.isNetworkError(uploadErr)) {
+              entry.url = opt.dataUrl;
+              entry.dataUrl = opt.dataUrl;
+              entry.status = 'offline';
+            } else {
+              entry.status = 'error';
+              toast('Image upload error: ' + uploadErr.message, 'err');
+            }
+          }
+          renderImagesUI();
+        } catch (optErr) {
+          entry.status = 'error';
+          toast('Invalid image: ' + optErr.message, 'err');
+          renderImagesUI();
+        }
+      })();
+
+      entry.promise = job;
+    });
+
+    renderImagesUI();
+  }
+
+  function removeImage(localId, deleteDraftRemote = true) {
+    const idx = state.images.findIndex(x => x.localId === localId);
+    if (idx === -1) return;
+    const [removed] = state.images.splice(idx, 1);
+    if (deleteDraftRemote && removed && removed.uploadedThisDraft && removed.storagePath) {
+      window.RAPID_API.deleteImageFromWorker(removed.storagePath);
+    }
+    renderImagesUI();
+  }
+
+  function clearImagesState(deleteUnsavedDrafts = false) {
+    if (deleteUnsavedDrafts) {
+      state.images.forEach(img => {
+        if (img.uploadedThisDraft && img.storagePath) {
+          window.RAPID_API.deleteImageFromWorker(img.storagePath);
+        }
+      });
+    }
+    state.images = [];
+    state.draftFolderId = '';
+    if ($('imgCamInput')) $('imgCamInput').value = '';
+    if ($('imgGalleryInput')) $('imgGalleryInput').value = '';
+    renderImagesUI();
+  }
+
+  function buildPersistableImages() {
+    return state.images
+      .filter(img => img.status !== 'error' && (img.url || img.dataUrl))
+      .slice(0, MAX_IMAGES)
+      .map(img => {
+        const out = {
+          id: img.id || `img_${img.localId}`,
+          url: img.url || img.dataUrl || '',
+          storagePath: img.storagePath || '',
+          sizeBytes: img.sizeBytes || 0,
+          width: img.width || 0,
+          height: img.height || 0,
+          mime: img.mime || 'image/webp',
+          checksum: img.checksum || '',
+          createdAt: img.createdAt || new Date().toISOString(),
+          version: img.version || 1,
+          provider: img.provider || (String(img.url || '').startsWith('data:') ? 'offline-cache' : 'cloudflare-worker-r2'),
+        };
+        if (String(out.url).startsWith('data:') && img.dataUrl) {
+          out.dataUrl = img.dataUrl;
+        }
+        return out;
+      });
+  }
+
   // ── Save & Next Flow ──
   function collectFormInput() {
     const name = $('inName').value.trim();
@@ -446,6 +674,8 @@
     const compatibility = compatStr
       ? compatStr.split(',').map(s => s.trim()).filter(Boolean)
       : [];
+    const images = buildPersistableImages();
+    const primaryImage = (images[0] && images[0].url) || '';
 
     return {
       id: state.editProduct ? state.editProduct.id : undefined,
@@ -463,6 +693,8 @@
       threshold,
       fitment_group,
       compatibility,
+      images,
+      image: primaryImage,
     };
   }
 
@@ -485,6 +717,7 @@
     if (forceAll || !state.locks.category) $('inCat').value = '';
     if (forceAll || !state.locks.threshold) $('inThresh').value = '5';
 
+    clearImagesState(forceAll);
     renderQuickChips();
   }
 
@@ -498,19 +731,19 @@
   }
 
   async function saveAndNext() {
-    const input = collectFormInput();
-    if (!input.name) {
+    const initialInput = collectFormInput();
+    if (!initialInput.name) {
       toast('Enter product name', 'err');
       $('inName').focus();
       return;
     }
-    if (input.mrp < 0 || input.sp < 0 || input.qty < 0 || input.threshold < 0) {
+    if (initialInput.mrp < 0 || initialInput.sp < 0 || initialInput.qty < 0 || initialInput.threshold < 0) {
       toast('Numbers cannot be negative', 'err');
       return;
     }
 
-    if (!state.editProduct && input.barcode) {
-      const dup = checkBarcodeDuplicate(input.barcode);
+    if (!state.editProduct && initialInput.barcode) {
+      const dup = checkBarcodeDuplicate(initialInput.barcode);
       if (dup) {
         toast('Duplicate barcode! Use options in yellow box.', 'warn');
         return;
@@ -519,6 +752,14 @@
 
     const btn = $('saveNextBtn');
     btn.disabled = true;
+
+    const pendingUploads = state.images.filter(img => img.status === 'uploading' && img.promise).map(img => img.promise);
+    if (pendingUploads.length > 0) {
+      btn.textContent = 'Uploading imgs...';
+      await Promise.allSettled(pendingUploads);
+    }
+
+    const input = collectFormInput();
     btn.textContent = 'Saving...';
 
     try {
@@ -537,6 +778,8 @@
         mrp: saved.mrp,
         sp: saved.sp,
         stock: saved.total_stock ?? saved.stock ?? input.qty,
+        image: saved.image || input.image || '',
+        images: Array.isArray(saved.images) && saved.images.length > 0 ? saved.images : input.images,
         savedAt: new Date().toISOString(),
       });
 
@@ -576,7 +819,29 @@
     let synced = 0;
     for (const item of state.queue) {
       try {
-        const saved = await window.RAPID_API.upsertProduct(item.input, state.existingCodes);
+        const itemInput = { ...item.input };
+        if (Array.isArray(itemInput.images) && itemInput.images.length > 0) {
+          const uploadedImgs = [];
+          for (let i = 0; i < Math.min(MAX_IMAGES, itemInput.images.length); i++) {
+            const img = itemInput.images[i];
+            const srcUrl = (img && (img.url || img.dataUrl)) || (typeof img === 'string' ? img : '');
+            if (srcUrl && srcUrl.startsWith('data:')) {
+              const up = await window.RAPID_API.uploadImageToWorker(srcUrl, itemInput.id || itemInput.barcode || 'sync', {
+                width: img.width || 0,
+                height: img.height || 0,
+                checksum: img.checksum || '',
+                mime: img.mime || 'image/webp',
+                imageCount: i,
+              });
+              uploadedImgs.push(up);
+            } else if (img) {
+              uploadedImgs.push(img);
+            }
+          }
+          itemInput.images = uploadedImgs;
+          itemInput.image = (uploadedImgs[0] && uploadedImgs[0].url) || '';
+        }
+        const saved = await window.RAPID_API.upsertProduct(itemInput, state.existingCodes);
         indexProductInMemory(saved);
         synced++;
       } catch (err) {
@@ -597,10 +862,14 @@
       state.editProduct = null;
       $('editBadge').textContent = 'CLONED';
       $('inBarcode').value = '';
+      clearImagesState(true);
     } else {
       state.editProduct = p;
       $('editBadge').textContent = 'EDITING';
       $('inBarcode').value = p.barcode || p.sku || p.id || '';
+      clearImagesState(true);
+      state.images = normalizeExistingImages(p);
+      renderImagesUI();
     }
     $('inName').value = p.name || '';
     $('inBrand').value = p.brand || '';
@@ -717,18 +986,21 @@
       el.textContent = 'Nothing saved yet in this session.';
       return;
     }
-    el.innerHTML = state.recent.map((r, idx) => `
+    el.innerHTML = state.recent.map((r, idx) => {
+      const imgCount = Array.isArray(r.images) ? r.images.length : (r.image ? 1 : 0);
+      return `
       <div class="list-item">
         <div>
           <div class="list-name">${escapeHtml(r.name)}</div>
-          <div class="list-sub">${escapeHtml(r.location)} • ${escapeHtml(r.barcode)} • MRP ₹${r.mrp} • Qty ${r.stock}</div>
+          <div class="list-sub">${escapeHtml(r.location)} • ${escapeHtml(r.barcode)} • MRP ₹${r.mrp} • Qty ${r.stock}${imgCount ? ` • 📷 ${imgCount}` : ''}</div>
         </div>
         <div class="row-flex">
           <button type="button" class="mini-btn" data-recent-clone="${idx}">Clone</button>
           <button type="button" class="mini-btn or" data-recent-edit="${idx}">Edit</button>
         </div>
       </div>
-    `).join('');
+    `;
+    }).join('');
   }
 
   function renderDbSearch(query) {
@@ -750,11 +1022,12 @@
 
     container.innerHTML = hits.map(p => {
       const key = escapeHtml(p.id || p.barcode || p.sku);
+      const imgCount = Array.isArray(p.images) ? p.images.length : (p.image ? 1 : 0);
       return `
         <div class="list-item">
           <div>
             <div class="list-name">${escapeHtml(p.name)}</div>
-            <div class="list-sub">${escapeHtml(p.primary_location || p.location || '-')} • ${escapeHtml(p.barcode || p.sku)} • MRP ₹${p.mrp || 0} • Stock ${p.total_stock ?? p.stock ?? 0}</div>
+            <div class="list-sub">${escapeHtml(p.primary_location || p.location || '-')} • ${escapeHtml(p.barcode || p.sku)} • MRP ₹${p.mrp || 0} • Stock ${p.total_stock ?? p.stock ?? 0}${imgCount ? ` • 📷 ${imgCount}` : ''}</div>
           </div>
           <button type="button" class="mini-btn or" data-db-edit="${key}">Edit</button>
         </div>
@@ -970,6 +1243,38 @@
 
     $('inBrand').addEventListener('input', renderQuickChips);
 
+    $('addImgCamBtn').addEventListener('click', () => {
+      if (state.images.length >= MAX_IMAGES) {
+        toast(`Maximum ${MAX_IMAGES} images allowed`, 'warn');
+        return;
+      }
+      $('imgCamInput').click();
+    });
+
+    $('addImgGalleryBtn').addEventListener('click', () => {
+      if (state.images.length >= MAX_IMAGES) {
+        toast(`Maximum ${MAX_IMAGES} images allowed`, 'warn');
+        return;
+      }
+      $('imgGalleryInput').click();
+    });
+
+    $('imgCamInput').addEventListener('change', e => {
+      handleImageFilesSelected(e.target.files);
+      e.target.value = '';
+    });
+
+    $('imgGalleryInput').addEventListener('change', e => {
+      handleImageFilesSelected(e.target.files);
+      e.target.value = '';
+    });
+
+    $('imgGrid').addEventListener('click', e => {
+      const rmBtn = e.target.closest('[data-img-remove]');
+      if (!rmBtn) return;
+      removeImage(rmBtn.dataset.imgRemove, true);
+    });
+
     $('toggleExtraBtn').addEventListener('click', () => {
       const wrap = $('extraFieldsWrap');
       const hidden = wrap.classList.toggle('hidden');
@@ -1078,6 +1383,7 @@
     renderLocks();
     renderDatalists();
     renderQuickChips();
+    renderImagesUI();
     renderQueueUI();
     renderRecentUI();
     updateStatsBar();

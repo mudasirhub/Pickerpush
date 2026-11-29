@@ -145,6 +145,39 @@
     const intact = Boolean(fitmentGroup || input.intact);
     const compatibility = Array.isArray(input.compatibility) ? input.compatibility : [];
 
+    const rawImagesList = Array.isArray(input.images) && input.images.length > 0
+      ? input.images
+      : (input.image ? [{ id: 'img_primary', url: input.image, mime: 'image/webp' }] : []);
+
+    const imagesList = rawImagesList.slice(0, 4).map(img => {
+      if (typeof img === 'string') {
+        return img.startsWith('blob:') ? '' : img.trim();
+      }
+      if (img && typeof img === 'object') {
+        const u = typeof img.url === 'string' ? img.url.trim() : '';
+        if (u.startsWith('blob:')) {
+          const fallback = (img.dataUrl && !img.dataUrl.startsWith('blob:')) ? img.dataUrl : '';
+          return { ...img, url: fallback };
+        }
+        if (u && /^https?:\/\//i.test(u) && img.dataUrl) {
+          const copy = { ...img };
+          delete copy.dataUrl;
+          return copy;
+        }
+        return img;
+      }
+      return null;
+    }).filter(img => {
+      if (!img) return false;
+      if (typeof img === 'string') return img.length > 0;
+      if (typeof img === 'object') return Boolean(img.url || img.dataUrl);
+      return false;
+    });
+
+    let primaryImage = (imagesList[0] && (imagesList[0].url || (typeof imagesList[0] === 'string' ? imagesList[0] : ''))) ||
+      (typeof input.image === 'string' ? input.image.trim() : '');
+    if (typeof primaryImage === 'string' && primaryImage.startsWith('blob:')) primaryImage = '';
+
     let locations = Array.isArray(input.locations) && input.locations.length > 0
       ? input.locations
       : [{
@@ -202,8 +235,8 @@
       is_intact: intact,
       compatibility,
       batches,
-      images: [],
-      image: '',
+      images: imagesList,
+      image: primaryImage,
       updated_at: now,
     };
 
@@ -224,7 +257,7 @@
       mrp,
       fitment_group: fitmentGroup,
       intact,
-      image: '',
+      image: primaryImage,
       updated_at: now,
     };
 
@@ -240,7 +273,7 @@
       mrp,
       fitment_group: fitmentGroup,
       intact,
-      image: '',
+      image: primaryImage,
       updated_at: now,
     };
 
@@ -295,7 +328,7 @@
 
     while (true) {
       const to = from + pageSize - 1;
-      const selectCols = 'id,sku,barcode,name,brand,category,location,primary_location,storage_type,primary_storage,locations,mrp,sp,stock,total_stock,qty,threshold,fitment_group,intact,compatibility,batches,updated_at';
+      const selectCols = 'id,sku,barcode,name,brand,category,location,primary_location,storage_type,primary_storage,locations,mrp,sp,stock,total_stock,qty,threshold,fitment_group,intact,compatibility,batches,image,images,updated_at';
       const url = `${cfg.supabaseUrl}/rest/v1/products?select=${encodeURIComponent(selectCols)}&order=updated_at.desc`;
       const res = await fetch(url, {
         method: 'GET',
@@ -469,6 +502,240 @@
     return savedAll;
   }
 
+  function dataUrlToBlob(dataUrl, mimeHint) {
+    const arr = String(dataUrl || '').split(',');
+    const mime = mimeHint || (arr[0].match(/:(.*?);/) || [])[1] || 'image/webp';
+    const bstr = atob(arr[1] || '');
+    let n = bstr.length;
+    const u8arr = new Uint8Array(n);
+    while (n--) u8arr[n] = bstr.charCodeAt(n);
+    return new Blob([u8arr], { type: mime });
+  }
+
+  async function sha256Hex(blob) {
+    try {
+      if (typeof crypto !== 'undefined' && crypto.subtle && blob && typeof blob.arrayBuffer === 'function') {
+        const buf = await blob.arrayBuffer();
+        const hashBuf = await crypto.subtle.digest('SHA-256', buf);
+        return Array.from(new Uint8Array(hashBuf)).map(b => b.toString(16).padStart(2, '0')).join('');
+      }
+    } catch (_) { }
+    return '';
+  }
+
+  function loadImageFromFile(fileOrBlob) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      const objUrl = URL.createObjectURL(fileOrBlob);
+      img.onload = () => {
+        URL.revokeObjectURL(objUrl);
+        resolve(img);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        reject(new Error('Could not decode image file'));
+      };
+      img.src = objUrl;
+    });
+  }
+
+  /**
+   * Optimizes an image file to WebP (or JPEG fallback) <= 700 KB, max 1400px, stripping EXIF.
+   */
+  async function optimizeImageFile(file) {
+    if (!file || !(file instanceof Blob)) {
+      throw new Error('Invalid image file');
+    }
+    const maxDim = 1400;
+    const targetMaxBytes = 700 * 1024;
+    const img = await loadImageFromFile(file);
+    const origW = img.naturalWidth || img.width;
+    const origH = img.naturalHeight || img.height;
+    if (!origW || !origH) {
+      throw new Error('Invalid image dimensions');
+    }
+
+    let targetW = origW;
+    let targetH = origH;
+    if (origW > maxDim || origH > maxDim) {
+      const ratio = origW >= origH ? maxDim / origW : maxDim / origH;
+      targetW = Math.round(origW * ratio);
+      targetH = Math.round(origH * ratio);
+    }
+
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    let mime = 'image/webp';
+    try {
+      if (canvas.toDataURL('image/webp').indexOf('data:image/webp') !== 0) mime = 'image/jpeg';
+    } catch (_) {
+      mime = 'image/jpeg';
+    }
+
+    let w = targetW;
+    let h = targetH;
+    let quality = 0.85;
+    let blob = null;
+    let dataUrl = '';
+
+    for (let i = 0; i < 20; i++) {
+      canvas.width = w;
+      canvas.height = h;
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      dataUrl = canvas.toDataURL(mime, quality);
+      blob = dataUrlToBlob(dataUrl, mime);
+      if (blob.size <= targetMaxBytes) break;
+      if (quality > 0.70) {
+        quality = Math.max(0.70, quality - 0.05);
+      } else {
+        w = Math.floor(w * 0.95);
+        h = Math.floor(h * 0.95);
+        if (w < 100 || h < 100) break;
+      }
+    }
+
+    const checksum = await sha256Hex(blob);
+    return {
+      blob,
+      dataUrl,
+      width: w,
+      height: h,
+      sizeBytes: blob.size,
+      mime,
+      checksum,
+    };
+  }
+
+  function resolveWorkerUploadUrl(cfg) {
+    const raw = String((cfg && cfg.cloudflareWorkerUrl) || '').trim().replace(/\/+$/, '');
+    if (!raw) return '';
+    return raw.endsWith('/upload') ? raw : `${raw}/upload`;
+  }
+
+  function resolveWorkerDeleteUrl(cfg) {
+    const raw = String((cfg && cfg.cloudflareWorkerUrl) || '').trim().replace(/\/+$/, '').replace(/\/upload$/i, '');
+    return raw ? `${raw}/delete` : '';
+  }
+
+  /**
+   * Uploads an optimized image Blob (or dataUrl) to Cloudflare R2 via the image worker.
+   */
+  async function uploadImageToWorker(blobOrDataUrl, productId, meta = {}) {
+    const cfg = getCfg();
+    const uploadUrl = resolveWorkerUploadUrl(cfg);
+    if (!uploadUrl) {
+      throw new Error('Cloudflare Worker URL is not configured');
+    }
+
+    let blob = blobOrDataUrl;
+    if (typeof blobOrDataUrl === 'string' && blobOrDataUrl.startsWith('data:')) {
+      blob = dataUrlToBlob(blobOrDataUrl);
+    }
+    if (!(blob instanceof Blob)) {
+      throw new Error('Invalid image blob');
+    }
+
+    const mime = blob.type || meta.mime || 'image/webp';
+    const ext = mime === 'image/jpeg' ? 'jpg' : (mime === 'image/png' ? 'png' : 'webp');
+    const cleanProdId = String(productId || 'draft').replace(/[^a-zA-Z0-9_-]/g, '_') || 'draft';
+    const uuid = genUuid();
+    const width = Number(meta.width) || 0;
+    const height = Number(meta.height) || 0;
+    const checksum = String(meta.checksum || '');
+    const imageCount = Math.min(3, Math.max(0, Number(meta.imageCount) || 0));
+
+    const retryDelays = [1000, 2500];
+    let lastErr = null;
+
+    for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+      try {
+        const fd = new FormData();
+        fd.append('file', blob, `${uuid}.${ext}`);
+        fd.append('productId', cleanProdId);
+        fd.append('checksum', checksum);
+        fd.append('width', String(width));
+        fd.append('height', String(height));
+
+        const res = await fetch(uploadUrl, {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${cfg.supabaseAnonKey}`,
+            'X-Product-ID': cleanProdId,
+            'X-Checksum': checksum,
+            'X-Image-Width': String(width),
+            'X-Image-Height': String(height),
+            'X-Image-Count': String(imageCount),
+          },
+          body: fd,
+        });
+
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.success && data.url) {
+            return {
+              id: data.id || `img_${uuid}`,
+              url: data.url,
+              storagePath: data.storagePath || `products/${cleanProdId}/${uuid}.${ext}`,
+              sizeBytes: data.sizeBytes || blob.size,
+              width: data.width || width,
+              height: data.height || height,
+              mime: data.mime || mime,
+              checksum: data.checksum || checksum,
+              createdAt: data.createdAt || new Date().toISOString(),
+              version: data.version || 1,
+              uploaded: true,
+              remote: true,
+              provider: 'cloudflare-worker-r2',
+            };
+          }
+          throw new Error(data?.error || 'Worker returned invalid response');
+        }
+
+        const msg = await parseRestError(res);
+        lastErr = new Error(msg);
+        if (res.status >= 400 && res.status < 500 && res.status !== 429 && res.status !== 408) {
+          throw lastErr;
+        }
+      } catch (err) {
+        lastErr = err;
+        if (err && err.message && !isNetworkError(err) && attempt >= retryDelays.length) break;
+      }
+
+      if (attempt < retryDelays.length) {
+        await new Promise(r => setTimeout(r, retryDelays[attempt]));
+      }
+    }
+
+    throw lastErr || new Error('Image upload failed');
+  }
+
+  async function deleteImageFromWorker(urlOrPath) {
+    if (!urlOrPath) return false;
+    const cfg = getCfg();
+    const deleteBase = resolveWorkerDeleteUrl(cfg);
+    if (!deleteBase) return false;
+
+    try {
+      let storagePath = String(urlOrPath).trim();
+      if (/^https?:\/\//i.test(storagePath)) {
+        storagePath = new URL(storagePath).pathname;
+      }
+      storagePath = storagePath.replace(/\/+/g, '/').replace(/^\/+/, '');
+      if (!storagePath.startsWith('products/')) return false;
+
+      const res = await fetch(`${deleteBase}?path=${encodeURIComponent(storagePath)}`, {
+        method: 'DELETE',
+        headers: {
+          'Authorization': `Bearer ${cfg.supabaseAnonKey}`,
+        },
+      });
+      return res.ok;
+    } catch (_) {
+      return false;
+    }
+  }
+
   async function checkEndpointsHealth() {
     const cfg = getCfg();
     const out = { supabase: false, cloudflare: false, supabaseMsg: '', cloudflareMsg: '' };
@@ -510,6 +777,10 @@
     fetchAllProductsPaginated,
     upsertProduct,
     bulkUpsertProducts,
+    optimizeImageFile,
+    uploadImageToWorker,
+    deleteImageFromWorker,
+    dataUrlToBlob,
     checkEndpointsHealth,
   };
 

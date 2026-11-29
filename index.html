@@ -192,10 +192,25 @@
         </div>
       </div>
 
-      <!-- 5. Optional Fitment & Compatibility (Collapsible) -->
+      <!-- 5. Product Images (Max 4) -->
+      <div class="card">
+        <div class="card-head">
+          <span class="lbl">5. Product Images (Max 4)</span>
+          <span class="stat-pill" id="imgCountBadge">0 / 4</span>
+        </div>
+        <div class="row-flex img-btn-row">
+          <button type="button" class="action-chip-btn primary" id="addImgCamBtn" style="flex:1;">📷 Take Photo</button>
+          <button type="button" class="action-chip-btn" id="addImgGalleryBtn" style="flex:1;">🖼️ Add Image</button>
+        </div>
+        <input type="file" id="imgCamInput" accept="image/*" capture="environment" class="hidden" />
+        <input type="file" id="imgGalleryInput" accept="image/*" multiple class="hidden" />
+        <div class="img-grid hidden" id="imgGrid"></div>
+      </div>
+
+      <!-- 6. Optional Fitment & Compatibility (Collapsible) -->
       <div class="card">
         <div class="card-head" style="margin-bottom:0;">
-          <span class="lbl">5. Optional: Fitment &amp; Compatibility</span>
+          <span class="lbl">6. Optional: Fitment &amp; Compatibility</span>
           <button type="button" class="pin-btn" id="toggleExtraBtn">Show ▾</button>
         </div>
         <div id="extraFieldsWrap" class="hidden" style="margin-top:10px;">
